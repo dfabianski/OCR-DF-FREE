@@ -1,0 +1,740 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Auto-Beleg Scanner &rarr; Excel Export</title>
+
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+
+  <style>
+    :root {
+      --bg-app: #f5f5f7;
+    }
+    body {
+      background-color: var(--bg-app);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      color: #1d1d1f;
+    }
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- Header -->
+  <header class="bg-white/85 backdrop-blur-md border-b border-gray-200 sticky top-0 z-30">
+    <div class="max-w-[1600px] mx-auto px-6 h-16 flex items-center justify-between">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center font-bold shadow-sm">
+          AI
+        </div>
+        <div>
+          <h1 class="text-base font-semibold tracking-tight leading-tight">Auto-Beleg Scanner</h1>
+          <p class="text-xs text-gray-500">Automatische Positions- &amp; Kopfdatenerkennung &bull; 100 % lokal im Browser</p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-3">
+        <label class="flex items-center gap-2 text-xs text-gray-700 bg-gray-100 px-3 py-1.5 rounded-lg cursor-pointer select-none">
+          <input type="checkbox" id="enhanceScanToggle" checked class="rounded text-blue-600 focus:ring-blue-500" />
+          <span>Scan-Kontrast optimieren</span>
+        </label>
+        <span class="text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full">
+          DSGVO-Lokal (Kein Upload)
+        </span>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <main class="flex-1 max-w-[1600px] w-full mx-auto p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+
+    <!-- LEFT COLUMN: Upload, Vorschau & Erkannter Text (5 cols) -->
+    <section class="lg:col-span-5 flex flex-col gap-4">
+
+      <!-- Dropzone -->
+      <div class="bg-white rounded-2xl border border-gray-200 p-5 shadow-sm">
+        <div class="flex items-center justify-between mb-3">
+          <span class="text-xs font-bold uppercase tracking-wider text-blue-600">1 &bull; Belege reinziehen</span>
+          <span id="fileCountBadge" class="text-xs font-medium text-gray-500 bg-gray-100 px-2.5 py-0.5 rounded-full">0 Dateien</span>
+        </div>
+
+        <div id="dropZone" class="border-2 border-dashed border-gray-300 hover:border-blue-500 bg-gray-50/60 hover:bg-blue-50/30 rounded-xl p-6 text-center transition cursor-pointer">
+          <p class="text-sm font-medium text-gray-800">Ablieferbelege, Lieferscheine (PDF, JPG, PNG) hier ablegen</p>
+          <p class="text-xs text-gray-500 mt-1">Kein Zonenziehen nötig &ndash; erkennt Kunde, Auftragsnr., Positionen &amp; Summe automatisch</p>
+          <input type="file" id="fileInput" multiple accept=".pdf,image/*" class="hidden" />
+        </div>
+
+        <div id="fileList" class="flex flex-wrap gap-2 mt-3"></div>
+
+        <button id="processBtn" onclick="processAllFiles()" disabled class="mt-4 w-full py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed text-white font-semibold text-sm shadow-sm transition">
+          Alle Belege automatisch auslesen
+        </button>
+
+        <!-- Progress -->
+        <div id="progressContainer" class="hidden mt-3">
+          <div class="flex justify-between text-xs text-gray-600 mb-1">
+            <span id="progressText">Analysiere Dokument...</span>
+            <span id="progressPercent">0%</span>
+          </div>
+          <div class="w-full bg-gray-200 rounded-full h-2 overflow-hidden">
+            <div id="progressBar" class="bg-blue-600 h-2 rounded-full transition-all duration-200" style="width: 0%"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Document Preview & Raw Text Tabs -->
+      <div class="bg-white rounded-2xl border border-gray-200 p-5 shadow-sm flex-1 flex flex-col">
+        <div class="flex items-center justify-between mb-3">
+          <div class="flex gap-1 bg-gray-100 p-1 rounded-lg text-xs font-medium">
+            <button id="tabPreviewBtn" onclick="switchLeftTab('preview')" class="px-3 py-1 rounded-md bg-white text-gray-900 shadow-xs">Beleg-Vorschau</button>
+            <button id="tabTextBtn" onclick="switchLeftTab('text')" class="px-3 py-1 rounded-md text-gray-600 hover:text-gray-900">Erkannte Zeilen (Debug)</button>
+          </div>
+          <span id="docModeBadge" class="text-[11px] font-medium text-gray-500"></span>
+        </div>
+
+        <!-- Preview Canvas -->
+        <div id="previewPane" class="flex-1 bg-gray-100 rounded-xl border border-gray-200 p-3 overflow-auto flex items-start justify-center min-h-[380px]">
+          <p id="emptyPreviewHint" class="my-auto text-xs text-gray-400">Noch kein Beleg ausgewählt.</p>
+          <canvas id="previewCanvas" class="hidden max-w-full h-auto rounded shadow-sm bg-white"></canvas>
+        </div>
+
+        <!-- Extracted Lines Debug View -->
+        <div id="textPane" class="hidden flex-1 bg-gray-900 text-gray-100 font-mono text-xs rounded-xl p-4 overflow-auto min-h-[380px] whitespace-pre-wrap leading-relaxed">
+          Noch keine Zeilen ausgelesen.
+        </div>
+      </div>
+    </section>
+
+    <!-- RIGHT COLUMN: Strukturierte Ergebnis-Tabelle & Excel Export (7 cols) -->
+    <section class="lg:col-span-7 flex flex-col gap-4">
+      <div class="bg-white rounded-2xl border border-gray-200 p-5 shadow-sm flex-1 flex flex-col">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div>
+            <span class="text-xs font-bold uppercase tracking-wider text-emerald-600">2 &bull; Ausgelesene Positionen &amp; Kopfdaten</span>
+            <p class="text-xs text-gray-500">Jede Position wird als eigene Zeile ausgegeben &ndash; alle Felder sind direkt editierbar.</p>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <button onclick="addEmptyRow()" id="addRowBtn" disabled class="text-xs font-medium bg-gray-100 hover:bg-gray-200 disabled:opacity-40 text-gray-800 px-3 py-2 rounded-lg transition">
+              + Zeile
+            </button>
+            <button onclick="exportToExcel()" id="exportExcelBtn" disabled class="bg-emerald-600 hover:bg-emerald-700 disabled:bg-gray-300 disabled:cursor-not-allowed text-white text-xs font-semibold px-4 py-2 rounded-lg shadow-sm transition">
+              Als Excel (.xlsx) herunterladen
+            </button>
+          </div>
+        </div>
+
+        <!-- Table -->
+        <div class="flex-1 overflow-auto border border-gray-200 rounded-xl">
+          <table class="w-full text-left border-collapse text-xs">
+            <thead class="bg-gray-50 text-gray-700 font-semibold border-b border-gray-200 sticky top-0 z-10">
+              <tr>
+                <th class="p-2.5 whitespace-nowrap">Datei</th>
+                <th class="p-2.5 whitespace-nowrap">Kunde / Absender</th>
+                <th class="p-2.5 whitespace-nowrap">Empfänger</th>
+                <th class="p-2.5 whitespace-nowrap">Datum</th>
+                <th class="p-2.5 whitespace-nowrap">Auftragsnr.</th>
+                <th class="p-2.5 whitespace-nowrap">Pos.</th>
+                <th class="p-2.5 whitespace-nowrap">Anzahl</th>
+                <th class="p-2.5 whitespace-nowrap">VPE</th>
+                <th class="p-2.5 whitespace-nowrap">Warenbezeichnung / Maße</th>
+                <th class="p-2.5 whitespace-nowrap">Gewicht</th>
+                <th class="p-2.5 whitespace-nowrap">Gesamtsumme</th>
+                <th class="p-2.5"></th>
+              </tr>
+            </thead>
+            <tbody id="resultBody" class="divide-y divide-gray-100">
+              <tr>
+                <td colspan="12" class="p-12 text-center text-gray-400">
+                  Ziehe links einen oder mehrere Belege rein und klicke auf <strong>„Alle Belege automatisch auslesen“</strong>.
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Summary Footer -->
+        <div class="mt-3 flex flex-wrap items-center justify-between text-xs text-gray-500">
+          <span id="rowStats">0 Positionen erfasst</span>
+          <span>Tipp: Rot umrandete Felder konnten nicht sicher erkannt werden und sollten kurz geprüft werden.</span>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <script>
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+    let uploadedFiles = [];
+    let extractedRows = [];
+    let debugLogs = {};
+    let activeFileIndex = 0;
+
+    const dropZone = document.getElementById('dropZone');
+    const fileInput = document.getElementById('fileInput');
+    const previewCanvas = document.getElementById('previewCanvas');
+
+    // Drag & Drop
+    dropZone.addEventListener('click', () => fileInput.click());
+    dropZone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      dropZone.classList.add('border-blue-500', 'bg-blue-50/50');
+    });
+    dropZone.addEventListener('dragleave', () => {
+      dropZone.classList.remove('border-blue-500', 'bg-blue-50/50');
+    });
+    dropZone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropZone.classList.remove('border-blue-500', 'bg-blue-50/50');
+      handleFiles(e.dataTransfer.files);
+    });
+    fileInput.addEventListener('change', (e) => handleFiles(e.target.files));
+
+    async function handleFiles(fileListObj) {
+      const valid = Array.from(fileListObj).filter(f => f.type === 'application/pdf' || f.type.startsWith('image/'));
+      if (!valid.length) return;
+
+      const wasEmpty = uploadedFiles.length === 0;
+      uploadedFiles = [...uploadedFiles, ...valid];
+      renderFileList();
+      updateButtons();
+
+      if (wasEmpty) {
+        await showFilePreview(0);
+      }
+    }
+
+    function renderFileList() {
+      const list = document.getElementById('fileList');
+      document.getElementById('fileCountBadge').textContent = `${uploadedFiles.length} Datei${uploadedFiles.length === 1 ? '' : 'en'}`;
+      list.innerHTML = uploadedFiles.map((f, idx) => `
+        <div onclick="showFilePreview(${idx})" class="flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-lg border cursor-pointer transition ${idx === activeFileIndex ? 'bg-blue-50 border-blue-400 text-blue-800 font-semibold' : 'bg-gray-50 border-gray-200 text-gray-700 hover:bg-gray-100'}">
+          <span class="truncate max-w-[180px]">${f.name}</span>
+          <button onclick="removeFile(event, ${idx})" class="text-gray-400 hover:text-red-500 ml-1 font-bold">&times;</button>
+        </div>
+      `).join('');
+    }
+
+    function removeFile(e, idx) {
+      e.stopPropagation();
+      uploadedFiles.splice(idx, 1);
+      if (activeFileIndex >= uploadedFiles.length) activeFileIndex = Math.max(0, uploadedFiles.length - 1);
+      renderFileList();
+      updateButtons();
+      if (uploadedFiles.length > 0) showFilePreview(activeFileIndex);
+    }
+
+    async function showFilePreview(idx) {
+      activeFileIndex = idx;
+      renderFileList();
+      const file = uploadedFiles[idx];
+      if (!file) return;
+
+      document.getElementById('emptyPreviewHint').classList.add('hidden');
+      previewCanvas.classList.remove('hidden');
+
+      if (file.type === 'application/pdf') {
+        const buf = await file.arrayBuffer();
+        const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
+        const page = await pdf.getPage(1);
+        const viewport = page.getViewport({ scale: 1.8 });
+        previewCanvas.width = viewport.width;
+        previewCanvas.height = viewport.height;
+        await page.render({ canvasContext: previewCanvas.getContext('2d'), viewport }).promise;
+      } else {
+        await drawImageToCanvas(file, previewCanvas, false);
+      }
+
+      if (debugLogs[file.name]) {
+        document.getElementById('textPane').textContent = debugLogs[file.name].lines.join('\n');
+        document.getElementById('docModeBadge').textContent = debugLogs[file.name].mode;
+      } else {
+        document.getElementById('textPane').textContent = 'Klicke auf "Alle Belege automatisch auslesen", um die erkannten Zeilen zu sehen.';
+        document.getElementById('docModeBadge').textContent = '';
+      }
+    }
+
+    function switchLeftTab(tab) {
+      const previewPane = document.getElementById('previewPane');
+      const textPane = document.getElementById('textPane');
+      const btnPrev = document.getElementById('tabPreviewBtn');
+      const btnText = document.getElementById('tabTextBtn');
+
+      if (tab === 'preview') {
+        previewPane.classList.remove('hidden');
+        textPane.classList.add('hidden');
+        btnPrev.classList.add('bg-white', 'text-gray-900', 'shadow-xs');
+        btnText.classList.remove('bg-white', 'text-gray-900', 'shadow-xs');
+      } else {
+        previewPane.classList.add('hidden');
+        textPane.classList.remove('hidden');
+        btnText.classList.add('bg-white', 'text-gray-900', 'shadow-xs');
+        btnPrev.classList.remove('bg-white', 'text-gray-900', 'shadow-xs');
+      }
+    }
+
+    function drawImageToCanvas(file, canvas, enhance = false) {
+      return new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+          // Upscale low-res phone photos slightly for cleaner OCR
+          const scale = img.width < 1200 ? 1.5 : 1.0;
+          canvas.width = Math.round(img.width * scale);
+          canvas.height = Math.round(img.height * scale);
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+          if (enhance) {
+            preprocessCanvasForOCR(ctx, canvas.width, canvas.height);
+          }
+          URL.revokeObjectURL(img.src);
+          resolve();
+        };
+        img.src = URL.createObjectURL(file);
+      });
+    }
+
+    // Contrast & Grayscale enhancement for scanned documents
+    function preprocessCanvasForOCR(ctx, width, height) {
+      const imgData = ctx.getImageData(0, 0, width, height);
+      const data = imgData.data;
+      const contrast = 1.35; // boost contrast
+      const intercept = 128 * (1 - contrast);
+
+      for (let i = 0; i < data.length; i += 4) {
+        // Luminance grayscale
+        let gray = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+        gray = gray * contrast + intercept;
+        gray = Math.max(0, Math.min(255, gray));
+        data[i] = data[i + 1] = data[i + 2] = gray;
+      }
+      ctx.putImageData(imgData, 0, 0);
+    }
+
+    // Main Processing Pipeline
+    async function processAllFiles() {
+      if (!uploadedFiles.length) return;
+
+      const btn = document.getElementById('processBtn');
+      const progressContainer = document.getElementById('progressContainer');
+      const progressBar = document.getElementById('progressBar');
+      const progressText = document.getElementById('progressText');
+      const progressPercent = document.getElementById('progressPercent');
+      const enhanceScans = document.getElementById('enhanceScanToggle').checked;
+
+      btn.disabled = true;
+      progressContainer.classList.remove('hidden');
+      extractedRows = [];
+      let ocrWorker = null;
+
+      for (let i = 0; i < uploadedFiles.length; i++) {
+        const file = uploadedFiles[i];
+        const basePct = Math.round((i / uploadedFiles.length) * 100);
+        progressBar.style.width = `${basePct}%`;
+        progressPercent.textContent = `${basePct}%`;
+        progressText.textContent = `Analysiere "${file.name}"...`;
+
+        let structuredLines = [];
+        let modeUsed = '';
+
+        if (file.type === 'application/pdf') {
+          const buf = await file.arrayBuffer();
+          const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
+          const nativeLines = await extractLinesFromNativePDF(pdf);
+
+          // Check if PDF actually has embedded text (> 40 chars) or is a scanned PDF
+          const totalChars = nativeLines.join('').trim().length;
+          if (totalChars > 40) {
+            structuredLines = nativeLines;
+            modeUsed = 'Digital-PDF (Direkttext)';
+          } else {
+            progressText.textContent = `Scan-PDF erkannt ("${file.name}") -> Starte OCR...`;
+            if (!ocrWorker) ocrWorker = await Tesseract.createWorker('deu');
+            structuredLines = await extractLinesFromScannedPDF(pdf, ocrWorker, enhanceScans);
+            modeUsed = 'Scan-PDF (OCR)';
+          }
+        } else {
+          progressText.textContent = `Bild-Scan ("${file.name}") -> Lese Text...`;
+          if (!ocrWorker) ocrWorker = await Tesseract.createWorker('deu');
+          const offCanvas = document.createElement('canvas');
+          await drawImageToCanvas(file, offCanvas, enhanceScans);
+          structuredLines = await extractLinesFromCanvasOCR(offCanvas, ocrWorker);
+          modeUsed = 'Bild-Scan (OCR)';
+        }
+
+        debugLogs[file.name] = { lines: structuredLines, mode: modeUsed };
+
+        // Parse semantic delivery note fields & positions
+        const parsedRows = parseDeliveryNoteLines(structuredLines, file.name);
+        extractedRows.push(...parsedRows);
+        renderResultTable();
+      }
+
+      if (ocrWorker) {
+        await ocrWorker.terminate();
+      }
+
+      progressBar.style.width = '100%';
+      progressPercent.textContent = '100%';
+      progressText.textContent = 'Fertig! Alle Belege ausgewertet.';
+      btn.disabled = false;
+      updateButtons();
+      showFilePreview(activeFileIndex);
+    }
+
+    // Extract text items grouped by Y coordinate from digital PDF
+    async function extractLinesFromNativePDF(pdf) {
+      let allLines = [];
+      for (let p = 1; p <= pdf.numPages; p++) {
+        const page = await pdf.getPage(p);
+        const content = await page.getTextContent();
+        const items = content.items
+          .filter(it => it.str && it.str.trim().length > 0)
+          .map(it => ({
+            text: it.str.trim(),
+            x: it.transform[4],
+            y: it.transform[5] // PDF y goes bottom-to-top
+          }));
+
+        // Sort top-to-bottom (higher Y first), then left-to-right
+        items.sort((a, b) => {
+          if (Math.abs(a.y - b.y) > 5) return b.y - a.y;
+          return a.x - b.x;
+        });
+
+        const lines = groupWordsIntoLines(items, 6);
+        allLines.push(...lines);
+      }
+      return allLines;
+    }
+
+    // Render scanned PDF pages and run Tesseract OCR
+    async function extractLinesFromScannedPDF(pdf, worker, enhance) {
+      let allLines = [];
+      const canvas = document.createElement('canvas');
+      for (let p = 1; p <= pdf.numPages; p++) {
+        const page = await pdf.getPage(p);
+        const viewport = page.getViewport({ scale: 2.5 });
+        canvas.width = viewport.width;
+        canvas.height = viewport.height;
+        const ctx = canvas.getContext('2d');
+        await page.render({ canvasContext: ctx, viewport }).promise;
+        if (enhance) preprocessCanvasForOCR(ctx, canvas.width, canvas.height);
+
+        const lines = await extractLinesFromCanvasOCR(canvas, worker);
+        allLines.push(...lines);
+      }
+      return allLines;
+    }
+
+    // Run Tesseract on canvas and reconstruct horizontal lines using word bounding boxes
+    async function extractLinesFromCanvasOCR(canvas, worker) {
+      const { data } = await worker.recognize(canvas);
+      if (data.lines && data.lines.length > 0) {
+        return data.lines
+          .map(l => l.text.replace(/\s+/g, ' ').trim())
+          .filter(Boolean);
+      }
+      return (data.text || '').split('\n').map(l => l.trim()).filter(Boolean);
+    }
+
+    function groupWordsIntoLines(sortedItems, yTolerance = 6) {
+      const lines = [];
+      let currentLine = [];
+      let currentY = null;
+
+      for (const item of sortedItems) {
+        if (currentY === null || Math.abs(item.y - currentY) <= yTolerance) {
+          currentLine.push(item);
+          if (currentY === null) currentY = item.y;
+        } else {
+          currentLine.sort((a, b) => a.x - b.x);
+          lines.push(joinLineTokens(currentLine));
+          currentLine = [item];
+          currentY = item.y;
+        }
+      }
+      if (currentLine.length) {
+        currentLine.sort((a, b) => a.x - b.x);
+        lines.push(joinLineTokens(currentLine));
+      }
+      return lines;
+    }
+
+    function joinLineTokens(tokens) {
+      let out = '';
+      for (let i = 0; i < tokens.length; i++) {
+        if (i > 0) {
+          const gap = tokens[i].x - tokens[i - 1].x;
+          out += gap > 35 ? '  |  ' : ' ';
+        }
+        out += tokens[i].text;
+      }
+      return out.trim();
+    }
+
+    // Smart Heuristic Parser for Delivery Notes / Ablieferbelege
+    function parseDeliveryNoteLines(lines, fileName) {
+      let kunde = '';
+      let empfaenger = '';
+      let datum = '';
+      let auftragsnr = '';
+      let gesamtsumme = '';
+      const positions = [];
+
+      // 1. Extract Header Metadata
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const lower = line.toLowerCase();
+
+        // Kunde / Absender
+        if (!kunde && (lower.includes('kunden name') || lower.includes('absender'))) {
+          // Take next non-empty line if this line is just the label
+          const inline = line.replace(/kunden\s*name\s*\/?\s*absender\s*:?/i, '').replace(/\|/g, '').trim();
+          if (inline.length > 2) {
+            kunde = inline;
+          } else if (lines[i + 1]) {
+            kunde = lines[i + 1].replace(/\|/g, '').trim();
+          }
+        }
+
+        // Empfänger
+        if (!empfaenger && lower.includes('empfänger') && !lower.includes('name des empfängers')) {
+          const inline = line.replace(/empfänger\s*:?/i, '').replace(/\|/g, '').trim();
+          if (inline.length > 2) {
+            empfaenger = inline;
+          } else if (lines[i + 1]) {
+            empfaenger = lines[i + 1].replace(/\|/g, '').trim();
+          }
+        }
+
+        // Datum (e.g. Datum: 11.12.2026)
+        if (!datum) {
+          const dateMatch = line.match(/(?:datum\s*:?\s*)?(\d{1,2}\.\d{1,2}\.\d{2,4})/i);
+          if (dateMatch && (lower.includes('datum') || i < 15)) {
+            datum = dateMatch[1];
+          }
+        }
+
+        // Auftragsnummer
+        if (!auftragsnr && /(auftragsnr|auftragsnummer|auftrag|beleg-?nr|sendungsnr)/i.test(line)) {
+          const orderMatch = line.match(/(?:auftragsnr\.?|auftragsnummer|auftrag|beleg-?nr\.?|sendungsnr\.?)\s*:?\s*([A-Z0-9\-\/]+)/i);
+          if (orderMatch && orderMatch[1]) {
+            auftragsnr = orderMatch[1].trim();
+          } else if (lines[i + 1]) {
+            const nextToken = lines[i + 1].replace(/\|/g, '').trim().split(/\s+/)[0];
+            if (nextToken) auftragsnr = nextToken;
+          }
+        }
+
+        // Gesamtsumme
+        if (/summe\s*:?/i.test(line) || /gesamtgewicht\s*:?/i.test(line)) {
+          const sumMatch = line.match(/(?:summe|gesamtgewicht)\s*:?\s*\|?\s*([0-9.,]+\s*(?:kg|t|to)?)/i);
+          if (sumMatch && sumMatch[1]) {
+            gesamtsumme = sumMatch[1].trim();
+          }
+        }
+      }
+
+      // Fallback for Kunde: first company-like line near top
+      if (!kunde) {
+        const companyLine = lines.slice(0, 8).find(l => /(gmbh|kg|ag|ug|spedition|logistik|e\.k\.|ohg)/i.test(l) && !/ablieferbeleg/i.test(l));
+        if (companyLine) kunde = companyLine.replace(/\|/g, '').trim();
+      }
+
+      // 2. Extract Dynamic Positions
+      // Matches lines starting with "Pos 1", "Pos. 1", "01", "1 | ..."
+      for (let i = 0; i < lines.length; i++) {
+        const rawLine = lines[i];
+        const cleanLine = rawLine.replace(/\|/g, ' ').replace(/\s+/g, ' ').trim();
+
+        // Skip table header line itself
+        if (/^pos\.?\s+anzahl/i.test(cleanLine) || /warenbezeichnung/i.test(cleanLine)) continue;
+
+        // Pattern A: "Pos 1 1 Stk Rohre (20x20x20 cm) 800 kg"
+        const posMatch = cleanLine.match(/^(?:pos\.?\s*)?(\d{1,3})\s+(\d+(?:[.,]\d+)?)\s+([a-zA-ZäöüÄÖÜß]{1,10})\s+(.+?)\s+(\d+(?:[.,]\d+)?\s*(?:kg|t|to|g)?)$/i);
+        if (posMatch) {
+          positions.push({
+            pos: `Pos ${posMatch[1]}`,
+            anzahl: posMatch[2],
+            vpe: posMatch[3],
+            bezeichnung: posMatch[4].trim(),
+            gewicht: posMatch[5].trim()
+          });
+          continue;
+        }
+
+        // Pattern B: Line explicitly starts with "Pos 1" / "Pos. 2" even if VPE/weight slightly shifted by OCR
+        const explicitPos = cleanLine.match(/^pos\.?\s*(\d{1,3})\s+(.+)$/i);
+        if (explicitPos) {
+          const rest = explicitPos[2];
+          const weightMatch = rest.match(/(\d+(?:[.,]\d+)?\s*(?:kg|t|to))\s*$/i);
+          const gewicht = weightMatch ? weightMatch[1].trim() : '';
+          const withoutWeight = weightMatch ? rest.slice(0, weightMatch.index).trim() : rest;
+
+          const qtyVpeMatch = withoutWeight.match(/^(\d+(?:[.,]\d+)?)\s+([a-zA-ZäöüÄÖÜß]{1,10})\s+(.+)$/);
+          if (qtyVpeMatch) {
+            positions.push({
+              pos: `Pos ${explicitPos[1]}`,
+              anzahl: qtyVpeMatch[1],
+              vpe: qtyVpeMatch[2],
+              bezeichnung: qtyVpeMatch[3].trim(),
+              gewicht
+            });
+          } else {
+            positions.push({
+              pos: `Pos ${explicitPos[1]}`,
+              anzahl: '',
+              vpe: '',
+              bezeichnung: withoutWeight,
+              gewicht
+            });
+          }
+        }
+      }
+
+      // If no positions were parsed, create 1 fallback row with header metadata so nothing is lost
+      if (positions.length === 0) {
+        return [{
+          Datei: fileName,
+          Kunde: kunde,
+          Empfaenger: empfaenger,
+          Datum: datum,
+          Auftragsnr: auftragsnr,
+          Pos: 'Pos 1',
+          Anzahl: '',
+          VPE: '',
+          Bezeichnung: '',
+          Gewicht: '',
+          Gesamtsumme: gesamtsumme
+        }];
+      }
+
+      return positions.map(p => ({
+        Datei: fileName,
+        Kunde: kunde,
+        Empfaenger: empfaenger,
+        Datum: datum,
+        Auftragsnr: auftragsnr,
+        Pos: p.pos,
+        Anzahl: p.anzahl,
+        VPE: p.vpe,
+        Bezeichnung: p.bezeichnung,
+        Gewicht: p.gewicht,
+        Gesamtsumme: gesamtsumme
+      }));
+    }
+
+    function renderResultTable() {
+      const tbody = document.getElementById('resultBody');
+      const fields = ['Kunde', 'Empfaenger', 'Datum', 'Auftragsnr', 'Pos', 'Anzahl', 'VPE', 'Bezeichnung', 'Gewicht', 'Gesamtsumme'];
+
+      if (!extractedRows.length) {
+        tbody.innerHTML = `<tr><td colspan="12" class="p-12 text-center text-gray-400">Keine Daten vorhanden.</td></tr>`;
+        document.getElementById('rowStats').textContent = '0 Positionen erfasst';
+        return;
+      }
+
+      tbody.innerHTML = extractedRows.map((row, idx) => `
+        <tr class="hover:bg-blue-50/40">
+          <td class="p-2 font-medium text-gray-700 whitespace-nowrap max-w-[130px] truncate" title="${row.Datei}">${row.Datei}</td>
+          ${fields.map(f => {
+            const val = row[f] || '';
+            const warnClass = !val ? 'border-red-300 bg-red-50/40' : 'border-transparent hover:border-gray-300';
+            const minW = f === 'Bezeichnung' ? 'min-w-[170px]' : (f === 'Pos' || f === 'Anzahl' || f === 'VPE' ? 'min-w-[65px]' : 'min-w-[105px]');
+            return `
+              <td class="p-1">
+                <input type="text" value="${val.replace(/"/g, '&quot;')}"
+                  onchange="updateCell(${idx}, '${f}', this.value)"
+                  class="w-full ${minW} border ${warnClass} focus:border-blue-500 focus:bg-white rounded px-2 py-1 text-xs focus:outline-none" />
+              </td>
+            `;
+          }).join('')}
+          <td class="p-1 text-right">
+            <button onclick="deleteRow(${idx})" title="Zeile löschen" class="text-gray-400 hover:text-red-500 px-1.5 font-bold">&times;</button>
+          </td>
+        </tr>
+      `).join('');
+
+      document.getElementById('rowStats').textContent = `${extractedRows.length} Position${extractedRows.length === 1 ? '' : 'en'} aus ${uploadedFiles.length} Datei${uploadedFiles.length === 1 ? '' : 'en'}`;
+    }
+
+    function updateCell(rowIdx, field, value) {
+      if (extractedRows[rowIdx]) {
+        extractedRows[rowIdx][field] = value;
+      }
+    }
+
+    function deleteRow(rowIdx) {
+      extractedRows.splice(rowIdx, 1);
+      renderResultTable();
+      updateButtons();
+    }
+
+    function addEmptyRow() {
+      const last = extractedRows[extractedRows.length - 1] || {};
+      extractedRows.push({
+        Datei: last.Datei || 'Manuell',
+        Kunde: last.Kunde || '',
+        Empfaenger: last.Empfaenger || '',
+        Datum: last.Datum || '',
+        Auftragsnr: last.Auftragsnr || '',
+        Pos: `Pos ${extractedRows.length + 1}`,
+        Anzahl: '',
+        VPE: '',
+        Bezeichnung: '',
+        Gewicht: '',
+        Gesamtsumme: last.Gesamtsumme || ''
+      });
+      renderResultTable();
+      updateButtons();
+    }
+
+    function updateButtons() {
+      document.getElementById('processBtn').disabled = uploadedFiles.length === 0;
+      document.getElementById('exportExcelBtn').disabled = extractedRows.length === 0;
+      document.getElementById('addRowBtn').disabled = extractedRows.length === 0;
+    }
+
+    // Export as .xlsx
+    function exportToExcel() {
+      if (!extractedRows.length) return;
+
+      const exportData = extractedRows.map(r => ({
+        'Datei': r.Datei,
+        'Kunde / Absender': r.Kunde,
+        'Empfänger': r.Empfaenger,
+        'Datum': r.Datum,
+        'Auftragsnr.': r.Auftragsnr,
+        'Pos.': r.Pos,
+        'Anzahl': r.Anzahl,
+        'VPE': r.VPE,
+        'Warenbezeichnung / Maße': r.Bezeichnung,
+        'Gewicht': r.Gewicht,
+        'Gesamtsumme': r.Gesamtsumme
+      }));
+
+      const ws = XLSX.utils.json_to_sheet(exportData);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Ablieferbelege');
+
+      ws['!cols'] = [
+        { wch: 22 }, { wch: 24 }, { wch: 24 }, { wch: 13 },
+        { wch: 15 }, { wch: 9 },  { wch: 10 }, { wch: 10 },
+        { wch: 30 }, { wch: 13 }, { wch: 15 }
+      ];
+
+      const dateStr = new Date().toISOString().slice(0, 10);
+      XLSX.writeFile(wb, `Ablieferbelege_Auswertung_${dateStr}.xlsx`);
+    }
+  </script>
+</body>
+</html>
