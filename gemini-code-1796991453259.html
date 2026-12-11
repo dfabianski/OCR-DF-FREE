@@ -1,0 +1,768 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Auto-Beleg Scanner v3 &rarr; Alle Seiten &amp; Excel</title>
+
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+
+  <style>
+    :root { --bg-app: #f5f5f7; }
+    body {
+      background-color: var(--bg-app);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      color: #1d1d1f;
+    }
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <header class="bg-white/85 backdrop-blur-md border-b border-gray-200 sticky top-0 z-30">
+    <div class="max-w-[1600px] mx-auto px-6 h-16 flex items-center justify-between">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center font-bold shadow-sm">
+          v3
+        </div>
+        <div>
+          <h1 class="text-base font-semibold tracking-tight leading-tight">Auto-Beleg Scanner</h1>
+          <p class="text-xs text-gray-500">Mehrseitige Transportaufträge &amp; Ablieferbelege &bull; 100 % lokal im Browser</p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-3">
+        <label class="flex items-center gap-2 text-xs text-gray-700 bg-gray-100 px-3 py-1.5 rounded-lg cursor-pointer select-none">
+          <input type="checkbox" id="enhanceScanToggle" checked class="rounded text-blue-600 focus:ring-blue-500" />
+          <span>Scan-Kontrast optimieren</span>
+        </label>
+        <span class="text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full">
+          DSGVO-Lokal (Alle Seiten)
+        </span>
+      </div>
+    </div>
+  </header>
+
+  <main class="flex-1 max-w-[1600px] w-full mx-auto p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+
+    <!-- LEFT COLUMN -->
+    <section class="lg:col-span-5 flex flex-col gap-4">
+      <div class="bg-white rounded-2xl border border-gray-200 p-5 shadow-sm">
+        <div class="flex items-center justify-between mb-3">
+          <span class="text-xs font-bold uppercase tracking-wider text-blue-600">1 &bull; Belege reinziehen</span>
+          <span id="fileCountBadge" class="text-xs font-medium text-gray-500 bg-gray-100 px-2.5 py-0.5 rounded-full">0 Dateien</span>
+        </div>
+
+        <div id="dropZone" class="border-2 border-dashed border-gray-300 hover:border-blue-500 bg-gray-50/60 hover:bg-blue-50/30 rounded-xl p-6 text-center transition cursor-pointer">
+          <p class="text-sm font-medium text-gray-800">Mehrseitige PDFs oder Scans (PDF, JPG, PNG) hier ablegen</p>
+          <p class="text-xs text-gray-500 mt-1">Liest automatisch alle Seiten (Seite 1 bis Ende) durch &ndash; kein Upload</p>
+          <input type="file" id="fileInput" multiple accept=".pdf,image/*" class="hidden" />
+        </div>
+
+        <div id="fileList" class="flex flex-wrap gap-2 mt-3"></div>
+
+        <button id="processBtn" onclick="processAllFiles()" disabled class="mt-4 w-full py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed text-white font-semibold text-sm shadow-sm transition">
+          Alle Belege &amp; Seiten auslesen
+        </button>
+
+        <div id="progressContainer" class="hidden mt-3">
+          <div class="flex justify-between text-xs text-gray-600 mb-1">
+            <span id="progressText">Analysiere Dokument...</span>
+            <span id="progressPercent">0%</span>
+          </div>
+          <div class="w-full bg-gray-200 rounded-full h-2 overflow-hidden">
+            <div id="progressBar" class="bg-blue-600 h-2 rounded-full transition-all duration-200" style="width: 0%"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="bg-white rounded-2xl border border-gray-200 p-5 shadow-sm flex-1 flex flex-col">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div class="flex gap-1 bg-gray-100 p-1 rounded-lg text-xs font-medium">
+            <button id="tabPreviewBtn" onclick="switchLeftTab('preview')" class="px-3 py-1 rounded-md bg-white text-gray-900 shadow-xs">Beleg-Vorschau</button>
+            <button id="tabTextBtn" onclick="switchLeftTab('text')" class="px-3 py-1 rounded-md text-gray-600 hover:text-gray-900">Erkannte Zeilen (Alle Seiten)</button>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <div id="pageNav" class="hidden items-center gap-1 bg-gray-100 rounded-lg px-2 py-1 text-xs">
+              <button onclick="changePreviewPage(-1)" class="px-1.5 py-0.5 hover:bg-white rounded font-bold">&larr;</button>
+              <span id="pageIndicator" class="font-medium px-1">Seite 1/1</span>
+              <button onclick="changePreviewPage(1)" class="px-1.5 py-0.5 hover:bg-white rounded font-bold">&rarr;</button>
+            </div>
+            <span id="docModeBadge" class="text-[11px] font-medium text-gray-500"></span>
+          </div>
+        </div>
+
+        <div id="previewPane" class="flex-1 bg-gray-100 rounded-xl border border-gray-200 p-3 overflow-auto flex items-start justify-center min-h-[380px]">
+          <p id="emptyPreviewHint" class="my-auto text-xs text-gray-400">Noch kein Beleg ausgewählt.</p>
+          <canvas id="previewCanvas" class="hidden max-w-full h-auto rounded shadow-sm bg-white"></canvas>
+        </div>
+
+        <div id="textPane" class="hidden flex-1 bg-gray-900 text-gray-100 font-mono text-xs rounded-xl p-4 overflow-auto min-h-[380px] whitespace-pre-wrap leading-relaxed">
+          Noch keine Zeilen ausgelesen.
+        </div>
+      </div>
+    </section>
+
+    <!-- RIGHT COLUMN -->
+    <section class="lg:col-span-7 flex flex-col gap-4">
+      <div class="bg-white rounded-2xl border border-gray-200 p-5 shadow-sm flex-1 flex flex-col">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div>
+            <span class="text-xs font-bold uppercase tracking-wider text-emerald-600">2 &bull; Ausgelesene Positionen &amp; Gesamtsumme</span>
+            <p class="text-xs text-gray-500">Übernimmt automatisch Positionen &amp; Gesamtsummen auch über Seitenumbrüche hinweg.</p>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <button onclick="addEmptyRow()" id="addRowBtn" disabled class="text-xs font-medium bg-gray-100 hover:bg-gray-200 disabled:opacity-40 text-gray-800 px-3 py-2 rounded-lg transition">
+              + Zeile
+            </button>
+            <button onclick="exportToExcel()" id="exportExcelBtn" disabled class="bg-emerald-600 hover:bg-emerald-700 disabled:bg-gray-300 disabled:cursor-not-allowed text-white text-xs font-semibold px-4 py-2 rounded-lg shadow-sm transition">
+              Als Excel (.xlsx) herunterladen
+            </button>
+          </div>
+        </div>
+
+        <div class="flex-1 overflow-auto border border-gray-200 rounded-xl">
+          <table class="w-full text-left border-collapse text-xs">
+            <thead class="bg-gray-50 text-gray-700 font-semibold border-b border-gray-200 sticky top-0 z-10">
+              <tr>
+                <th class="p-2.5 whitespace-nowrap">Datei</th>
+                <th class="p-2.5 whitespace-nowrap">Auftraggeber / Kunde</th>
+                <th class="p-2.5 whitespace-nowrap">Empfänger</th>
+                <th class="p-2.5 whitespace-nowrap">Beleg-Nr. / Auftrag</th>
+                <th class="p-2.5 whitespace-nowrap">Liefertermin</th>
+                <th class="p-2.5 whitespace-nowrap">Pos.</th>
+                <th class="p-2.5 whitespace-nowrap">Menge / Stk</th>
+                <th class="p-2.5 whitespace-nowrap">Bezeichnung / Maße</th>
+                <th class="p-2.5 whitespace-nowrap">Gewicht</th>
+                <th class="p-2.5 whitespace-nowrap">Gesamtsumme</th>
+                <th class="p-2.5"></th>
+              </tr>
+            </thead>
+            <tbody id="resultBody" class="divide-y divide-gray-100">
+              <tr>
+                <td colspan="11" class="p-12 text-center text-gray-400">
+                  Ziehe links einen Beleg rein und klicke auf <strong>„Alle Belege &amp; Seiten auslesen“</strong>.
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="mt-3 flex flex-wrap items-center justify-between text-xs text-gray-500">
+          <span id="rowStats">0 Positionen erfasst</span>
+          <span>Alle Seiten des Dokuments werden automatisch durchlaufen.</span>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <script>
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+    let uploadedFiles = [];
+    let extractedRows = [];
+    let debugLogs = {};
+    let activeFileIndex = 0;
+
+    // Preview PDF state
+    let previewPdfDoc = null;
+    let previewPageNum = 1;
+    let previewTotalPages = 1;
+
+    const dropZone = document.getElementById('dropZone');
+    const fileInput = document.getElementById('fileInput');
+    const previewCanvas = document.getElementById('previewCanvas');
+
+    dropZone.addEventListener('click', () => fileInput.click());
+    dropZone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      dropZone.classList.add('border-blue-500', 'bg-blue-50/50');
+    });
+    dropZone.addEventListener('dragleave', () => {
+      dropZone.classList.remove('border-blue-500', 'bg-blue-50/50');
+    });
+    dropZone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropZone.classList.remove('border-blue-500', 'bg-blue-50/50');
+      handleFiles(e.dataTransfer.files);
+    });
+    fileInput.addEventListener('change', (e) => handleFiles(e.target.files));
+
+    async function handleFiles(fileListObj) {
+      const valid = Array.from(fileListObj).filter(f => f.type === 'application/pdf' || f.type.startsWith('image/'));
+      if (!valid.length) return;
+
+      const wasEmpty = uploadedFiles.length === 0;
+      uploadedFiles = [...uploadedFiles, ...valid];
+      renderFileList();
+      updateButtons();
+
+      if (wasEmpty) await showFilePreview(0);
+    }
+
+    function renderFileList() {
+      const list = document.getElementById('fileList');
+      document.getElementById('fileCountBadge').textContent = `${uploadedFiles.length} Datei${uploadedFiles.length === 1 ? '' : 'en'}`;
+      list.innerHTML = uploadedFiles.map((f, idx) => `
+        <div onclick="showFilePreview(${idx})" class="flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-lg border cursor-pointer transition ${idx === activeFileIndex ? 'bg-blue-50 border-blue-400 text-blue-800 font-semibold' : 'bg-gray-50 border-gray-200 text-gray-700 hover:bg-gray-100'}">
+          <span class="truncate max-w-[180px]">${f.name}</span>
+          <button onclick="removeFile(event, ${idx})" class="text-gray-400 hover:text-red-500 ml-1 font-bold">&times;</button>
+        </div>
+      `).join('');
+    }
+
+    function removeFile(e, idx) {
+      e.stopPropagation();
+      uploadedFiles.splice(idx, 1);
+      if (activeFileIndex >= uploadedFiles.length) activeFileIndex = Math.max(0, uploadedFiles.length - 1);
+      renderFileList();
+      updateButtons();
+      if (uploadedFiles.length > 0) showFilePreview(activeFileIndex);
+    }
+
+    async function showFilePreview(idx) {
+      activeFileIndex = idx;
+      renderFileList();
+      const file = uploadedFiles[idx];
+      if (!file) return;
+
+      document.getElementById('emptyPreviewHint').classList.add('hidden');
+      previewCanvas.classList.remove('hidden');
+
+      if (file.type === 'application/pdf') {
+        const buf = await file.arrayBuffer();
+        previewPdfDoc = await pdfjsLib.getDocument({ data: buf }).promise;
+        previewTotalPages = previewPdfDoc.numPages;
+        previewPageNum = 1;
+        updatePageNav();
+        await renderPreviewPdfPage(previewPageNum);
+      } else {
+        previewPdfDoc = null;
+        previewTotalPages = 1;
+        previewPageNum = 1;
+        updatePageNav();
+        await drawImageToCanvas(file, previewCanvas, false);
+      }
+
+      if (debugLogs[file.name]) {
+        document.getElementById('textPane').textContent = debugLogs[file.name].lines.join('\n');
+        document.getElementById('docModeBadge').textContent = debugLogs[file.name].mode;
+      } else {
+        document.getElementById('textPane').textContent = 'Klicke auf "Alle Belege & Seiten auslesen", um alle Seiten zu sehen.';
+        document.getElementById('docModeBadge').textContent = '';
+      }
+    }
+
+    function updatePageNav() {
+      const nav = document.getElementById('pageNav');
+      if (previewTotalPages > 1) {
+        nav.classList.remove('hidden');
+        nav.classList.add('flex');
+        document.getElementById('pageIndicator').textContent = `Seite ${previewPageNum}/${previewTotalPages}`;
+      } else {
+        nav.classList.add('hidden');
+        nav.classList.remove('flex');
+      }
+    }
+
+    async function changePreviewPage(delta) {
+      if (!previewPdfDoc) return;
+      const target = previewPageNum + delta;
+      if (target < 1 || target > previewTotalPages) return;
+      previewPageNum = target;
+      updatePageNav();
+      await renderPreviewPdfPage(previewPageNum);
+    }
+
+    async function renderPreviewPdfPage(pageNum) {
+      const page = await previewPdfDoc.getPage(pageNum);
+      const viewport = page.getViewport({ scale: 1.7 });
+      previewCanvas.width = viewport.width;
+      previewCanvas.height = viewport.height;
+      await page.render({ canvasContext: previewCanvas.getContext('2d'), viewport }).promise;
+    }
+
+    function switchLeftTab(tab) {
+      const previewPane = document.getElementById('previewPane');
+      const textPane = document.getElementById('textPane');
+      const btnPrev = document.getElementById('tabPreviewBtn');
+      const btnText = document.getElementById('tabTextBtn');
+
+      if (tab === 'preview') {
+        previewPane.classList.remove('hidden');
+        textPane.classList.add('hidden');
+        btnPrev.classList.add('bg-white', 'text-gray-900', 'shadow-xs');
+        btnText.classList.remove('bg-white', 'text-gray-900', 'shadow-xs');
+      } else {
+        previewPane.classList.add('hidden');
+        textPane.classList.remove('hidden');
+        btnText.classList.add('bg-white', 'text-gray-900', 'shadow-xs');
+        btnPrev.classList.remove('bg-white', 'text-gray-900', 'shadow-xs');
+      }
+    }
+
+    function drawImageToCanvas(file, canvas, enhance = false) {
+      return new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+          const scale = img.width < 1200 ? 1.5 : 1.0;
+          canvas.width = Math.round(img.width * scale);
+          canvas.height = Math.round(img.height * scale);
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          if (enhance) preprocessCanvasForOCR(ctx, canvas.width, canvas.height);
+          URL.revokeObjectURL(img.src);
+          resolve();
+        };
+        img.src = URL.createObjectURL(file);
+      });
+    }
+
+    function preprocessCanvasForOCR(ctx, width, height) {
+      const imgData = ctx.getImageData(0, 0, width, height);
+      const data = imgData.data;
+      const contrast = 1.35;
+      const intercept = 128 * (1 - contrast);
+
+      for (let i = 0; i < data.length; i += 4) {
+        let gray = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+        gray = Math.max(0, Math.min(255, gray * contrast + intercept));
+        data[i] = data[i + 1] = data[i + 2] = gray;
+      }
+      ctx.putImageData(imgData, 0, 0);
+    }
+
+    async function processAllFiles() {
+      if (!uploadedFiles.length) return;
+
+      const btn = document.getElementById('processBtn');
+      const progressContainer = document.getElementById('progressContainer');
+      const progressBar = document.getElementById('progressBar');
+      const progressText = document.getElementById('progressText');
+      const progressPercent = document.getElementById('progressPercent');
+      const enhanceScans = document.getElementById('enhanceScanToggle').checked;
+
+      btn.disabled = true;
+      progressContainer.classList.remove('hidden');
+      extractedRows = [];
+      let ocrWorker = null;
+
+      for (let i = 0; i < uploadedFiles.length; i++) {
+        const file = uploadedFiles[i];
+        const basePct = Math.round((i / uploadedFiles.length) * 100);
+        progressBar.style.width = `${basePct}%`;
+        progressPercent.textContent = `${basePct}%`;
+        progressText.textContent = `Analysiere alle Seiten von "${file.name}"...`;
+
+        let lines = [];
+        let modeUsed = '';
+
+        if (file.type === 'application/pdf') {
+          const buf = await file.arrayBuffer();
+          const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
+          const nativeLines = await extractLinesFromNativePDF(pdf);
+
+          if (nativeLines.join('').trim().length > 40) {
+            lines = nativeLines;
+            modeUsed = `Digital-PDF (${pdf.numPages} Seiten)`;
+          } else {
+            progressText.textContent = `Scan-PDF "${file.name}" (${pdf.numPages} Seiten) -> OCR läuft...`;
+            if (!ocrWorker) ocrWorker = await Tesseract.createWorker('deu');
+            lines = await extractLinesFromScannedPDF(pdf, ocrWorker, enhanceScans, (p, total) => {
+              progressText.textContent = `Scan-PDF "${file.name}" -> Seite ${p} von ${total}...`;
+            });
+            modeUsed = `Scan-PDF OCR (${pdf.numPages} Seiten)`;
+          }
+        } else {
+          progressText.textContent = `Bild-Scan "${file.name}" -> OCR läuft...`;
+          if (!ocrWorker) ocrWorker = await Tesseract.createWorker('deu');
+          const offCanvas = document.createElement('canvas');
+          await drawImageToCanvas(file, offCanvas, enhanceScans);
+          lines = await extractLinesFromCanvasOCR(offCanvas, ocrWorker);
+          modeUsed = 'Bild-Scan (OCR)';
+        }
+
+        debugLogs[file.name] = { lines, mode: modeUsed };
+        const rows = parseDocumentSmart(lines, file.name);
+        extractedRows.push(...rows);
+        renderResultTable();
+      }
+
+      if (ocrWorker) await ocrWorker.terminate();
+
+      progressBar.style.width = '100%';
+      progressPercent.textContent = '100%';
+      progressText.textContent = 'Fertig! Alle Seiten ausgewertet.';
+      btn.disabled = false;
+      updateButtons();
+      showFilePreview(activeFileIndex);
+    }
+
+    // Extract ALL pages from native PDF
+    async function extractLinesFromNativePDF(pdf) {
+      const allLines = [];
+      for (let p = 1; p <= pdf.numPages; p++) {
+        const page = await pdf.getPage(p);
+        const content = await page.getTextContent();
+        const items = content.items
+          .filter(it => it.str && it.str.trim().length > 0)
+          .map(it => ({
+            text: it.str.trim(),
+            x: it.transform[4],
+            y: it.transform[5]
+          }));
+
+        items.sort((a, b) => {
+          if (Math.abs(a.y - b.y) > 4) return b.y - a.y;
+          return a.x - b.x;
+        });
+
+        allLines.push(`--- SEITE ${p} VON ${pdf.numPages} ---`);
+        allLines.push(...groupWordsIntoLines(items, 5));
+      }
+      return allLines;
+    }
+
+    // Extract ALL pages from scanned PDF
+    async function extractLinesFromScannedPDF(pdf, worker, enhance, onPageProgress) {
+      const allLines = [];
+      const canvas = document.createElement('canvas');
+      for (let p = 1; p <= pdf.numPages; p++) {
+        if (onPageProgress) onPageProgress(p, pdf.numPages);
+        const page = await pdf.getPage(p);
+        const viewport = page.getViewport({ scale: 2.5 });
+        canvas.width = viewport.width;
+        canvas.height = viewport.height;
+        const ctx = canvas.getContext('2d');
+        await page.render({ canvasContext: ctx, viewport }).promise;
+        if (enhance) preprocessCanvasForOCR(ctx, canvas.width, canvas.height);
+
+        allLines.push(`--- SEITE ${p} VON ${pdf.numPages} ---`);
+        allLines.push(...await extractLinesFromCanvasOCR(canvas, worker));
+      }
+      return allLines;
+    }
+
+    async function extractLinesFromCanvasOCR(canvas, worker) {
+      const { data } = await worker.recognize(canvas);
+      if (data.lines && data.lines.length > 0) {
+        return data.lines.map(l => l.text.replace(/\s+/g, ' ').trim()).filter(Boolean);
+      }
+      return (data.text || '').split('\n').map(l => l.trim()).filter(Boolean);
+    }
+
+    function groupWordsIntoLines(sortedItems, yTolerance = 5) {
+      const lines = [];
+      let current = [];
+      let refY = null;
+
+      for (const item of sortedItems) {
+        if (refY === null || Math.abs(item.y - refY) <= yTolerance) {
+          current.push(item);
+          if (refY === null) refY = item.y;
+        } else {
+          current.sort((a, b) => a.x - b.x);
+          lines.push(joinLineTokens(current));
+          current = [item];
+          refY = item.y;
+        }
+      }
+      if (current.length) {
+        current.sort((a, b) => a.x - b.x);
+        lines.push(joinLineTokens(current));
+      }
+      return lines;
+    }
+
+    function joinLineTokens(tokens) {
+      let out = '';
+      for (let i = 0; i < tokens.length; i++) {
+        if (i > 0) {
+          const gap = tokens[i].x - tokens[i - 1].x;
+          out += gap > 28 ? '  |  ' : ' ';
+        }
+        out += tokens[i].text;
+      }
+      return out.trim();
+    }
+
+    // Detects repeating page headers/footers so multi-page table items connect seamlessly
+    function isBoilerplateHeaderFooter(line) {
+      return (
+        /^---\s*seite\s+\d+/i.test(line) ||
+        /^seite\s+\d+\s+von\s+\d+/i.test(line) ||
+        /management board|bank details|commerzbank|registered office|registr\. court|iban\s+de|bic\s+cobadeff|vat no\.|tax number/i.test(line) ||
+        /bestätigungsschreiben\s*\/\s*ihr transportauftrag/i.test(line) ||
+        /^neuer weyerstraßerweg|^d-50969 köln|^thyssenkrupp allee/i.test(line) ||
+        /^(lieferanten-nr\.?|sachbearbeiter|telefon-nr\.?|fax-nr\.?|email)\s*:?/i.test(line) ||
+        /@thyssenkrupp-materials\.com/i.test(line)
+      );
+    }
+
+    // Multi-Page Smart Parser
+    function parseDocumentSmart(lines, fileName) {
+      let kunde = '';
+      let empfaenger = '';
+      let auftragsnr = '';
+      let liefertermin = '';
+      let gesamtsumme = '';
+      const positions = [];
+
+      // 1. Scan ALL pages for Header Metadata & Overall Sum
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const lower = line.toLowerCase();
+
+        if (!kunde && /(gmbh|kg|ag|ug|spedition|logistik)/i.test(line) && !/hergarten/i.test(line) && !/bank details/i.test(line) && !/empfänger/i.test(lower)) {
+          kunde = line.replace(/\|/g, '').trim();
+        }
+
+        if (!auftragsnr && /(beleg-?nr\.?|auftragsnr\.?|auftragsnummer)/i.test(line)) {
+          const m = line.match(/(?:beleg-?nr\.?|auftragsnr\.?|auftragsnummer)\s*:?\s*\|?\s*([A-Z0-9\-\/]+)/i);
+          if (m && m[1] && !/^(datum|lieferanten)/i.test(m[1])) {
+            auftragsnr = m[1].trim();
+          } else {
+            // Check next 2 lines (handles stacked header labels on page 2)
+            for (let k = 1; k <= 2 && (i + k) < lines.length; k++) {
+              const candidate = lines[i + k].replace(/\|/g, '').trim().split(/\s+/)[0];
+              if (/^\d{5,}$/.test(candidate)) {
+                auftragsnr = candidate;
+                break;
+              }
+            }
+          }
+        }
+
+        if (!liefertermin && /liefertermin/i.test(line)) {
+          const m = line.match(/(\d{1,2}[.\-]\d{1,2}[.\-]\d{2,4})/);
+          if (m) liefertermin = m[1];
+          else if (lines[i + 1]) {
+            const m2 = lines[i + 1].match(/(\d{1,2}[.\-]\d{1,2}[.\-]\d{2,4})/);
+            if (m2) liefertermin = m2[1];
+          }
+        }
+
+        if (!empfaenger && /empfänger\s*:?/i.test(line) && !/name des empfängers/i.test(lower)) {
+          const after = line.replace(/.*?empfänger\s*:?\s*/i, '').replace(/\|/g, ' ').replace(/\s+/g, ' ').trim();
+          let nextPart = '';
+          if (lines[i + 1] && !/\|/.test(lines[i + 1]) && !/\d{2}-\d{2}-\d{4}/.test(lines[i + 1]) && lines[i + 1].length < 90) {
+            nextPart = ' ' + lines[i + 1].trim();
+          }
+          empfaenger = (after + nextPart).trim();
+        }
+
+        // Gesamtsumme across ANY page (e.g. Page 2: "Summe | 8 | ST | 18.430,114 | KG")
+        if (!gesamtsumme && /\bsumme\b/i.test(line)) {
+          // Check current line + next 2 lines (in case KG is wrapped on next line)
+          const sumWindow = [lines[i], lines[i + 1] || '', lines[i + 2] || ''].join(' ');
+          const kgMatch = sumWindow.match(/([0-9]{1,3}(?:[.,][0-9]{3})*(?:[.,][0-9]+)?)\s*(?:\|\s*)?KG\b/i);
+          if (kgMatch) {
+            gesamtsumme = `${kgMatch[1]} KG`;
+          } else {
+            const numMatch = line.match(/([0-9.,]+(?:\s*(?:kg|t|to|eur))?)\s*$/i);
+            if (numMatch) gesamtsumme = numMatch[1].trim();
+          }
+        }
+      }
+
+      // 2. Build clean content stream without page break headers/footers so cross-page rows connect!
+      const contentLines = lines.filter(l => !isBoilerplateHeaderFooter(l));
+
+      for (let i = 0; i < contentLines.length; i++) {
+        const raw = contentLines[i];
+        const parts = raw.split('|').map(p => p.trim()).filter(Boolean);
+        const joined = parts.join(' ');
+
+        if (/^pos\.?\s+anzahl/i.test(joined) || /erp lieferung/i.test(joined) || /warenbezeichnung/i.test(joined)) {
+          continue;
+        }
+
+        // Case A: Explicit "Pos 1 | 1 | Stk | Rohre ... | 800 kg"
+        const posExplicit = joined.match(/^(?:pos\.?\s*)(\d{1,3})\s+(.+)$/i);
+        if (posExplicit) {
+          const weightMatch = posExplicit[2].match(/(\d+(?:[.,]\d+)?\s*(?:kg|t|to))\s*$/i);
+          const gewicht = weightMatch ? weightMatch[1].trim() : '';
+          const body = weightMatch ? posExplicit[2].slice(0, weightMatch.index).trim() : posExplicit[2].trim();
+          const qtyMatch = body.match(/^(\d+(?:[.,]\d+)?)\s+([a-zA-ZäöüÄÖÜß]{1,10})\s+(.+)$/);
+
+          positions.push({
+            pos: `Pos ${posExplicit[1]}`,
+            menge: qtyMatch ? `${qtyMatch[1]} ${qtyMatch[2]}` : '',
+            bezeichnung: qtyMatch ? qtyMatch[3].trim() : body,
+            gewicht
+          });
+          continue;
+        }
+
+        // Case B: Transport order row (e.g. "2444844686 | 60 | Werksverpackung Bund ... | 1 | ST")
+        // Also works for Pos 210 on Page 1 whose weight "1.640" sits at the top of Page 2!
+        const posIdx = parts.findIndex(p => /^\d{1,3}$/.test(p) && Number(p) > 0);
+        const hasErpPrefix = parts[0] && /^\d{8,12}$/.test(parts[0]);
+
+        if ((hasErpPrefix && posIdx !== -1 && parts[posIdx + 1]) || (posIdx === 0 && parts.length >= 3 && /[a-zA-Z]{3,}/.test(parts[1]))) {
+          const posNum = parts[posIdx];
+          const bezeichnung = parts[posIdx + 1];
+          const qtyVal = parts[posIdx + 2] || '';
+          const unitVal = parts[posIdx + 3] || '';
+          const menge = /^\d+(?:[.,]\d+)?$/.test(qtyVal) ? `${qtyVal} ${unitVal}`.trim() : '';
+
+          // Look ahead across clean content lines (bridges page breaks automatically!)
+          let gewicht = '';
+          for (let look = 1; look <= 4 && (i + look) < contentLines.length; look++) {
+            const nextLine = contentLines[i + look].trim();
+            if (/^\d{8,12}\s*\|/.test(nextLine) || /^summe\b/i.test(nextLine)) break;
+
+            const wMatch = nextLine.match(/^(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d+)?)\s*(?:\|\s*)?(KG|T|TO)?$/i);
+            if (wMatch) {
+              gewicht = wMatch[2] ? `${wMatch[1]} ${wMatch[2].toUpperCase()}` : `${wMatch[1]} KG`;
+              break;
+            }
+          }
+
+          positions.push({
+            pos: `Pos ${posNum}`,
+            menge,
+            bezeichnung,
+            gewicht
+          });
+        }
+      }
+
+      if (positions.length === 0) {
+        return [{
+          Datei: fileName,
+          Kunde: kunde,
+          Empfaenger: empfaenger,
+          Auftragsnr: auftragsnr,
+          Liefertermin: liefertermin,
+          Pos: 'Pos 1',
+          Menge: '',
+          Bezeichnung: '',
+          Gewicht: '',
+          Gesamtsumme: gesamtsumme
+        }];
+      }
+
+      return positions.map(p => ({
+        Datei: fileName,
+        Kunde: kunde,
+        Empfaenger: empfaenger,
+        Auftragsnr: auftragsnr,
+        Liefertermin: liefertermin,
+        Pos: p.pos,
+        Menge: p.menge,
+        Bezeichnung: p.bezeichnung,
+        Gewicht: p.gewicht,
+        Gesamtsumme: gesamtsumme
+      }));
+    }
+
+    function renderResultTable() {
+      const tbody = document.getElementById('resultBody');
+      const fields = ['Kunde', 'Empfaenger', 'Auftragsnr', 'Liefertermin', 'Pos', 'Menge', 'Bezeichnung', 'Gewicht', 'Gesamtsumme'];
+
+      if (!extractedRows.length) {
+        tbody.innerHTML = `<tr><td colspan="11" class="p-12 text-center text-gray-400">Keine Daten vorhanden.</td></tr>`;
+        document.getElementById('rowStats').textContent = '0 Positionen erfasst';
+        return;
+      }
+
+      tbody.innerHTML = extractedRows.map((row, idx) => `
+        <tr class="hover:bg-blue-50/40">
+          <td class="p-2 font-medium text-gray-700 whitespace-nowrap max-w-[130px] truncate" title="${row.Datei}">${row.Datei}</td>
+          ${fields.map(f => {
+            const val = row[f] || '';
+            const warnClass = !val ? 'border-red-300 bg-red-50/40' : 'border-transparent hover:border-gray-300';
+            const minW = f === 'Bezeichnung' || f === 'Empfaenger' ? 'min-w-[180px]' : 'min-w-[95px]';
+            return `
+              <td class="p-1">
+                <input type="text" value="${val.replace(/"/g, '&quot;')}"
+                  onchange="updateCell(${idx}, '${f}', this.value)"
+                  class="w-full ${minW} border ${warnClass} focus:border-blue-500 focus:bg-white rounded px-2 py-1 text-xs focus:outline-none" />
+              </td>
+            `;
+          }).join('')}
+          <td class="p-1 text-right">
+            <button onclick="deleteRow(${idx})" title="Zeile löschen" class="text-gray-400 hover:text-red-500 px-1.5 font-bold">&times;</button>
+          </td>
+        </tr>
+      `).join('');
+
+      document.getElementById('rowStats').textContent = `${extractedRows.length} Position${extractedRows.length === 1 ? '' : 'en'} aus ${uploadedFiles.length} Datei${uploadedFiles.length === 1 ? '' : 'en'}`;
+    }
+
+    function updateCell(rowIdx, field, value) {
+      if (extractedRows[rowIdx]) extractedRows[rowIdx][field] = value;
+    }
+
+    function deleteRow(rowIdx) {
+      extractedRows.splice(rowIdx, 1);
+      renderResultTable();
+      updateButtons();
+    }
+
+    function addEmptyRow() {
+      const last = extractedRows[extractedRows.length - 1] || {};
+      extractedRows.push({
+        Datei: last.Datei || 'Manuell',
+        Kunde: last.Kunde || '',
+        Empfaenger: last.Empfaenger || '',
+        Auftragsnr: last.Auftragsnr || '',
+        Liefertermin: last.Liefertermin || '',
+        Pos: `Pos ${extractedRows.length + 1}`,
+        Menge: '',
+        Bezeichnung: '',
+        Gewicht: '',
+        Gesamtsumme: last.Gesamtsumme || ''
+      });
+      renderResultTable();
+      updateButtons();
+    }
+
+    function updateButtons() {
+      document.getElementById('processBtn').disabled = uploadedFiles.length === 0;
+      document.getElementById('exportExcelBtn').disabled = extractedRows.length === 0;
+      document.getElementById('addRowBtn').disabled = extractedRows.length === 0;
+    }
+
+    function exportToExcel() {
+      if (!extractedRows.length) return;
+
+      const exportData = extractedRows.map(r => ({
+        'Datei': r.Datei,
+        'Auftraggeber / Kunde': r.Kunde,
+        'Empfänger': r.Empfaenger,
+        'Beleg-Nr. / Auftrag': r.Auftragsnr,
+        'Liefertermin': r.Liefertermin,
+        'Pos.': r.Pos,
+        'Menge / Stk': r.Menge,
+        'Bezeichnung / Maße': r.Bezeichnung,
+        'Gewicht': r.Gewicht,
+        'Gesamtsumme': r.Gesamtsumme
+      }));
+
+      const ws = XLSX.utils.json_to_sheet(exportData);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Auswertung');
+
+      ws['!cols'] = [
+        { wch: 20 }, { wch: 26 }, { wch: 32 }, { wch: 18 },
+        { wch: 14 }, { wch: 10 }, { wch: 12 }, { wch: 34 },
+        { wch: 14 }, { wch: 16 }
+      ];
+
+      const dateStr = new Date().toISOString().slice(0, 10);
+      XLSX.writeFile(wb, `Beleg_Auswertung_${dateStr}.xlsx`);
+    }
+  </script>
+</body>
+</html>
